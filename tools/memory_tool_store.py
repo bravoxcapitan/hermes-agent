@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import time
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -360,6 +360,19 @@ def _preview_pending_operation(op: dict[str, Any], target: str, working_entries:
 # Optional third value of an _apply closure: a dict merged into the success payload —
 # e.g. the full text an entry-level replace overwrote, so a whole-entry write is never
 # silent about the loss (#117952). Same convention as _error(**extra).
+
+
+@contextmanager
+def store_file_lock(path: Path):
+    """The lock every memory save holds on *path* (``MEMORY.md`` / ``USER.md``), for a writer outside the
+    store: a save that read the file before a reset or restore would write its older copy back afterwards.
+    Where the lock cannot be taken (no flock on the filesystem) the caller goes ahead without it."""
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(MemoryStore._file_lock(path))
+        except OSError:
+            logger.warning("Writing %s without its lock", path, exc_info=True)
+        yield
 
 
 class MemoryStore:
