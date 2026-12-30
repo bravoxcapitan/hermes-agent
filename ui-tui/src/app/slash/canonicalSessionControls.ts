@@ -101,6 +101,9 @@ export function retireCanonicalControls(gw: MutationGateway, sid: string, keep?:
 const VALUE_PICKS = new Set<CanonicalOperation>(['model', 'reasoning'])
 const FENCE_REFUSALS = new Set(['revision_conflict', 'stale_generation'])
 const FENCE_ATTEMPTS = 3
+// The newest pick per session and operation: one the user has since replaced (low, then high) is not
+// sent again, or it would land over the newer one.
+const latestPick = new WeakMap<MutationGateway, Map<string, string>>()
 
 export async function mutateCanonical(
   gw: MutationGateway,
@@ -110,13 +113,26 @@ export async function mutateCanonical(
   stale: () => boolean = () => false,
   onRead?: (snapshot: MutationSnapshot) => void
 ) {
+  const picks = latestPick.get(gw) ?? new Map<string, string>()
+  const slot = JSON.stringify([sid, operation])
+  const pick = JSON.stringify(payload)
+  latestPick.set(gw, picks.set(slot, pick))
+
   for (let attempt = 1; ; attempt++) {
     try {
       return await mutateCanonicalOnce(gw, sid, operation, payload, stale, onRead)
     } catch (error) {
       const reason = (error as { data?: { reason?: string } })?.data?.reason
 
-      if (!VALUE_PICKS.has(operation) || !FENCE_REFUSALS.has(reason ?? '') || attempt >= FENCE_ATTEMPTS || stale()) {
+      const replaced = picks.get(slot) !== pick
+
+      if (
+        !VALUE_PICKS.has(operation) ||
+        !FENCE_REFUSALS.has(reason ?? '') ||
+        attempt >= FENCE_ATTEMPTS ||
+        replaced ||
+        stale()
+      ) {
         throw error
       }
     }
@@ -172,6 +188,13 @@ async function mutateCanonicalOnce(
     requests.set(key, params)
   }
 
+  // Only this request: an overlapping control may have retired it, and the same pick may be pending anew.
+  const forget = () => {
+    if (requests.get(key) === params) {
+      requests.delete(key)
+    }
+  }
+
   let result
 
   try {
@@ -181,11 +204,11 @@ async function mutateCanonicalOnce(
       throw new Error(t('session.common.invalidResponse', 'session.mutate'))
     }
 
-    requests.delete(key)
+    forget()
   } catch (error) {
     // A structured authority refusal is definitive; transport errors are not.
     if ((error as { data?: { reason?: string } })?.data?.reason) {
-      requests.delete(key)
+      forget()
     }
 
     throw error

@@ -85,4 +85,29 @@ describe('retained canonical controls', () => {
     await (sends === 2 ? expect(outcome).resolves.toBeTruthy() : expect(outcome).rejects.toThrow('revision_conflict'))
     expect(mutations.map(m => m.expected_revision)).toEqual(sends === 2 ? [7, 8] : [7])
   })
+
+  it('a refused pick the user has since replaced is not sent again over the newer one', async () => {
+    const sent: unknown[] = []
+
+    const gw = {
+      request: async (method: string, params?: Record<string, unknown>) => {
+        if (method === 'session.resume') {
+          return { revision: 7, execution_generation: 3 }
+        }
+
+        sent.push((params!.payload as { effort: string }).effort)
+
+        if (sent.length === 1) {
+          await mutateCanonical(gw, 's', 'reasoning', { effort: 'high' }) // picked and landed meanwhile
+
+          throw Object.assign(new Error('revision_conflict'), { data: { reason: 'revision_conflict' } })
+        }
+
+        return { revision: 8, execution_generation: 3 }
+      }
+    }
+
+    await expect(mutateCanonical(gw, 's', 'reasoning', { effort: 'low' })).rejects.toThrow('revision_conflict')
+    expect(sent).toEqual(['low', 'high'])
+  })
 })
