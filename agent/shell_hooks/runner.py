@@ -117,14 +117,29 @@ def _evaluate_result(
     return parsed
 
 
+def _run_failure(spec: ShellHookSpec, r: dict[str, Any]) -> Optional[str]:
+    """Why a finished :func:`run_once` counts as failed, or None. A nonzero exit is a failure unless it is an
+    answer: exit 2 that blocks or wakes, or a directive on stdout, which :func:`_evaluate_result` still obeys."""
+    code = r["returncode"]
+    if not code:
+        return None
+    if spec.async_rewake:
+        answered = code == WAKE_EXIT_CODE
+    else:
+        answered = (code == BLOCK_EXIT_CODE and spec.event in _BLOCKING_EVENTS) or _parse_response(spec.event, r["stdout"] or "")
+    return None if answered else f"was killed by signal {-code}" if code < 0 else f"exited with code {code}"
+
+
 def run_once(spec: ShellHookSpec, kwargs: dict[str, Any]) -> dict[str, Any]:
     """Fire one hook with a synthetic payload (``hermes hooks test`` / doctor) through the production path.
     An ``async_rewake`` hook runs in the foreground here, capped at the synchronous maximum, and reports
-    the wake it would deliver."""
+    the wake it would deliver. ``failure`` says why the run counts as failed, or is None."""
     if spec.async_rewake:
         result = spawn_hook(replace(spec, timeout=min(spec.timeout, MAX_TIMEOUT_SECONDS)), _serialize_payload(spec.event, kwargs))
         result["parsed"] = {"wake": wake_output(result) if result["returncode"] == WAKE_EXIT_CODE else None}
+        result["failure"] = _run_failure(spec, result)
         return result
     result = spawn_hook(spec, _serialize_payload(spec.event, kwargs))
     result["parsed"] = _evaluate_result(spec, result)
+    result["failure"] = _run_failure(spec, result)
     return result

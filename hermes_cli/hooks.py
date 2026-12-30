@@ -325,6 +325,8 @@ def _print_run_result(result: dict[str, Any]) -> None:
             text = (result.get(stream) or "").strip()
             if text:
                 print(f"      {stream}: {_truncate(_shown(text), 400)}")
+        if result.get("failure"):
+            print(f"      ✗ the hook {result['failure']}")
     # run_once always sets ``parsed`` (agent/shell_hooks/runner.py::_evaluate_result), so it is available even
     # when the hook errored or timed out. A failing hook's decision is the one thing `hooks test` exists
     # to show — failed-open and failed-closed must not render identically (#115968).
@@ -430,7 +432,12 @@ def _doctor_one(spec, shell_hooks) -> int:
             rc = result.get("returncode")
             elapsed = result.get("elapsed_seconds", 0)
             stdout = (result.get("stdout") or "").strip()
-            if not stdout:
+            stderr = _shown((result.get("stderr") or "").strip()).splitlines()
+            if result.get("failure"):
+                problems += 1
+                print(f"      ✗ the hook {result['failure']} on synthetic payload ({elapsed}s)"
+                      + (f": {_truncate(stderr[-1], 200)}" if stderr else ""))
+            elif not stdout:
                 print(f"      ✓ ran clean with empty stdout "
                       f"(exit={rc}, {elapsed}s) — hook is observer-only")
             else:
