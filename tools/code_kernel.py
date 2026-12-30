@@ -75,7 +75,7 @@ _CELL_SPILL_READ_CAP = 4 * _RUNNER_SPILL_CHARS + 4096
 # stderr: only a kernel that lost its stderr pipe, or died with a child still holding it, takes this long.
 _STDERR_END_WAIT_S = 2.0
 
-# Shared by both generated runners (which define _CAPTURE_LIMIT first): exec one request in the
+# Shared by both generated runners (which define _CAPTURE_LIMIT, _AFTER_CHARS and _KEEP_LIMIT first): exec one request in the
 # persistent GLOBALS namespace, build the payload. `__name__` is `__main__` as on the per-call path.
 RUNNER_CELL_SOURCE = '''\
 import linecache
@@ -139,12 +139,24 @@ def _move_to_terminal_cwd(new_cwd):
     _PYTHONPATH_BLOCK = moved
 
 
+class _CappedText(io.StringIO):
+    """Captured cell text that stops growing at _KEEP_LIMIT and counts what it drops: a print loop
+    must not fill the memory with text nobody reads."""
+    dropped = 0
+
+    def write(self, text):
+        room = max(_KEEP_LIMIT - self.tell(), 0)
+        super().write(text if len(text) <= room else text[:room])
+        self.dropped += max(len(text) - room, 0)
+        return len(text)
+
+
 def _clip(text):
     return (text, False) if len(text) <= _CAPTURE_LIMIT else (text[:_CAPTURE_LIMIT], True)
 
 
 def _after_clip(text):
-    return text[_CAPTURE_LIMIT:_CAPTURE_LIMIT + 8192]
+    return text[_CAPTURE_LIMIT:_CAPTURE_LIMIT + _AFTER_CHARS]
 
 
 _MODULE_RECORDS = {}
@@ -193,9 +205,9 @@ def _starting_directory():
 
 
 def run_cell(request, execution_count):
-    """Exec one cell; returns (response payload, FULL stdout text)."""
+    """Exec one cell; returns (response payload, stdout text up to _KEEP_LIMIT)."""
     global _LAST_TERMINAL_CWD
-    out, err = io.StringIO(), io.StringIO()
+    out, err = _CappedText(), _CappedText()
     status, trace = "ok", ""
     # An imported module keeps the code it was loaded with: name the ones edited on disk since
     # the last cell, so a fix that "still fails" is not mistaken for a wrong fix.
@@ -224,7 +236,7 @@ def run_cell(request, execution_count):
     stdout_text, stdout_clipped = _clip(out.getvalue())
     stderr_text, stderr_clipped = _clip(err.getvalue())
     if stderr_clipped:
-        stderr_text += "\\n\\n... [OUTPUT TRUNCATED - %d chars of stderr omitted] ...\\n" % (len(err.getvalue()) - _CAPTURE_LIMIT)
+        stderr_text += "\\n\\n... [OUTPUT TRUNCATED - %d chars of stderr omitted] ...\\n" % (len(err.getvalue()) + err.dropped - _CAPTURE_LIMIT)
     return {
         "stale_modules": stale_modules,
         "id": request.get("id", ""), "status": status,
@@ -249,6 +261,8 @@ _SENTINEL = os.environ["HERMES_KERNEL_SENTINEL"]
 _CAPTURE_LIMIT = {_RUNNER_CAPTURE_BYTES}
 _SPILL_DIR = os.environ.get("HERMES_KERNEL_SPILL_DIR", "")
 _SPILL_CAP = {_RUNNER_SPILL_CHARS}
+_AFTER_CHARS = 8192  # sent along behind each cut: the host needs it to spot a secret the cut went through
+_KEEP_LIMIT = max(_CAPTURE_LIMIT, _SPILL_CAP) + _AFTER_CHARS
 _PARENT_PROCESS_HANDLE = os.environ.pop("HERMES_KERNEL_PARENT_PROCESS_HANDLE", "")
 
 
@@ -374,7 +388,7 @@ def main():
             _spill(full_stdout, "cell_%06d_stdout.txt" % execution_count)
             if payload["stdout_clipped"] else ""
         )
-        payload["stdout_spill_after"] = full_stdout[_SPILL_CAP:_SPILL_CAP + 8192]  # for the host, never in the file
+        payload["stdout_spill_after"] = full_stdout[_SPILL_CAP:_SPILL_CAP + _AFTER_CHARS]  # for the host, never in the file
         _reply(payload)
         if payload["status"] == "exit":
             break

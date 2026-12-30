@@ -57,6 +57,8 @@ import traceback
 KDIR = os.environ["HERMES_KERNEL_DIR"]
 CELLS = os.path.join(KDIR, "cells")
 _CAPTURE_LIMIT = {capture_limit}
+_AFTER_CHARS = 8192
+_KEEP_LIMIT = _CAPTURE_LIMIT + _AFTER_CHARS
 IDLE_EXIT_SECONDS = {idle_exit}
 
 {cell_source}
